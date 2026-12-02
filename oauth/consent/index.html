@@ -1,0 +1,120 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>Acceso a datos · We-Are</title>
+<link rel="stylesheet" href="../../estilo.css">
+</head>
+<body>
+<main>
+  <p class="marca">WE ARE <span>//</span> DATOS</p>
+  <h1 id="titulo">Acceso a los datos de We-Are</h1>
+  <div id="estado" class="nota">Cargando…</div>
+
+  <form id="f-mail" hidden>
+    <label for="mail">Tu mail de We-Are</label>
+    <input id="mail" type="email" autocomplete="email" placeholder="nombre@we-are.com.ar" required>
+    <button type="submit">Mandarme el código</button>
+  </form>
+
+  <form id="f-codigo" hidden>
+    <p id="enviado"></p>
+    <label for="codigo">Código</label>
+    <input id="codigo" inputmode="numeric" autocomplete="one-time-code" maxlength="10" required>
+    <button type="submit">Entrar</button>
+    <button type="button" id="otro-mail" class="secundario">Usar otro mail</button>
+  </form>
+
+  <section id="consentimiento" hidden>
+    <p><strong id="cliente"></strong> quiere consultar los datos de We-Are <strong>como vos</strong>:
+       va a ver solo lo que vos podés ver, y solo para leer.</p>
+    <dl>
+      <dt>Conectado como</dt><dd id="quien"></dd>
+      <dt>Vuelve a</dt><dd id="vuelta"></dd>
+      <dt>Permisos que pide</dt><dd id="permisos"></dd>
+    </dl>
+    <p class="nota">Aprobá solo si vos mismo acabás de conectar el asistente de IA. Si no reconocés este pedido, rechazalo.</p>
+    <div class="botones">
+      <button id="aprobar">Aprobar</button>
+      <button id="rechazar" class="secundario">Rechazar</button>
+    </div>
+  </section>
+</main>
+
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.118.0/dist/umd/supabase.js"></script>
+<script src="../../config.js"></script>
+<script>
+(function () {
+  const $ = (id) => document.getElementById(id);
+  const estado = (texto, error) => { const e = $("estado"); e.textContent = texto; e.hidden = !texto; e.className = error ? "nota error" : "nota"; };
+  const mostrar = (id) => ["f-mail", "f-codigo", "consentimiento"].forEach((x) => { $(x).hidden = x !== id; });
+
+  const authorizationId = new URLSearchParams(location.search).get("authorization_id");
+  if (!authorizationId) { estado("Falta el pedido de autorización. Volvé a conectar desde el asistente de IA.", true); return; }
+
+  // La sesión vive solo en esta pestaña (sessionStorage): al cerrarla se pierde.
+  const cfg = window.DATOS_CONFIG;
+  const supabase = window.supabase.createClient(cfg.url, cfg.clavePublica, {
+    auth: { storage: window.sessionStorage, persistSession: true, detectSessionInUrl: false },
+  });
+  let mail = "";
+
+  async function mostrarConsentimiento(user) {
+    estado("Buscando el pedido…");
+    const { data, error } = await supabase.auth.oauth.getAuthorizationDetails(authorizationId);
+    if (error || !data) { estado("El pedido no es válido o ya venció. Volvé a conectar desde el asistente de IA.", true); return; }
+    if (!("authorization_id" in data) && data.redirect_url) { estado("Ya lo habías aprobado. Volviendo…"); location.href = data.redirect_url; return; }
+    $("cliente").textContent = (data.client && data.client.name) || "Una aplicación";
+    $("quien").textContent = user.email;
+    $("vuelta").textContent = data.redirect_uri || "—";
+    $("permisos").textContent = (data.scope || "").trim() || "básicos (tu identidad)";
+    estado("");
+    mostrar("consentimiento");
+  }
+
+  async function decidir(aprobar) {
+    $("aprobar").disabled = $("rechazar").disabled = true;
+    const fn = aprobar ? supabase.auth.oauth.approveAuthorization : supabase.auth.oauth.denyAuthorization;
+    const { data, error } = await fn.call(supabase.auth.oauth, authorizationId);
+    if (error || !data) { estado("No se pudo registrar tu respuesta: " + (error ? error.message : "sin respuesta"), true); $("aprobar").disabled = $("rechazar").disabled = false; return; }
+    estado(aprobar ? "Listo. Podés volver al asistente de IA." : "Rechazado. Podés cerrar esta pestaña.");
+    mostrar(null);
+    location.href = data.redirect_url;
+  }
+
+  $("f-mail").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    mail = $("mail").value.trim().toLowerCase();
+    if (!/^[^@\s]+@we-are\.com\.ar$/.test(mail)) { estado("Usá tu mail de We-Are (…@we-are.com.ar).", true); return; }
+    estado("Mandando el código…");
+    const { error } = await supabase.auth.signInWithOtp({ email: mail, options: { shouldCreateUser: true } });
+    if (error) { estado(/rate|seconds/i.test(error.message) ? "Se pidieron demasiados códigos. Esperá un minuto." : "No se pudo mandar el código: " + error.message, true); return; }
+    $("enviado").textContent = "Te mandamos un código a " + mail + ".";
+    estado("");
+    mostrar("f-codigo");
+    $("codigo").focus();
+  });
+
+  $("f-codigo").addEventListener("submit", async (ev) => {
+    ev.preventDefault();
+    const codigo = $("codigo").value.replace(/\D/g, "");
+    estado("Revisando el código…");
+    const { data, error } = await supabase.auth.verifyOtp({ email: mail, token: codigo, type: "email" });
+    if (error || !data.user) { estado("El código no es válido o ya venció. Pedí uno nuevo.", true); return; }
+    mostrarConsentimiento(data.user);
+  });
+
+  $("otro-mail").addEventListener("click", () => { estado(""); mostrar("f-mail"); });
+  $("aprobar").addEventListener("click", () => decidir(true));
+  $("rechazar").addEventListener("click", () => decidir(false));
+
+  supabase.auth.getUser().then(({ data }) => {
+    if (data && data.user) mostrarConsentimiento(data.user);
+    else { estado(""); mostrar("f-mail"); }
+  });
+})();
+</script>
+</body>
+</html>
